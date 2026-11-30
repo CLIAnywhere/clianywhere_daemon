@@ -22,6 +22,7 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 )
@@ -124,8 +125,15 @@ func makeNonce(dir []byte, seq uint64) []byte {
 
 // WrapJSON encrypts an inner Message and returns the outer envelope Message.
 // The crypto seq lives on the outer envelope; any inner seq field (used for
-// terminal output ordering) is untouched.
+// terminal output ordering) is untouched. The inner JSON is limited to
+// SecureMaxTextPayload, the budget that also fits the P2P DataChannel.
 func (c *SecureChannel) WrapJSON(inner *Message) (*Message, error) {
+	return c.WrapJSONLimit(inner, SecureMaxTextPayload)
+}
+
+// WrapJSONLimit is WrapJSON with a caller-chosen limit on the inner JSON. The
+// MCP lane (which never rides the P2P DataChannel) uses McpMaxTextPayload.
+func (c *SecureChannel) WrapJSONLimit(inner *Message, maxPayload int) (*Message, error) {
 	plain, err := json.Marshal(inner)
 	if err != nil {
 		return nil, err
@@ -136,8 +144,8 @@ func (c *SecureChannel) WrapJSON(inner *Message) (*Message, error) {
 	if !c.active || c.gcmSend == nil {
 		return nil, errSecureInactive
 	}
-	if len(plain) > SecureMaxTextPayload {
-		return nil, errors.New("secure wrap: inner JSON exceeds SecureMaxTextPayload")
+	if len(plain) > maxPayload {
+		return nil, fmt.Errorf("secure wrap: inner JSON exceeds %d bytes", maxPayload)
 	}
 	seq := c.sendSeq
 	c.sendSeq++

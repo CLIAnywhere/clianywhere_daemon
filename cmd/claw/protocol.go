@@ -85,6 +85,12 @@ const (
 	// SecureBinaryOverhead is added to every binary frame when encryption is
 	// active: 1B opcode + 8B seq + 1B innerOpcode + 16B GCM tag.
 	SecureBinaryOverhead = 26
+
+	// McpMaxTextPayload is the SecureMaxTextPayload counterpart for the MCP
+	// lane (mcp.go). That lane only ever rides the TS relay (MAX_FRAME_BYTES =
+	// 4MB) and never the 64KB P2P DataChannel, so its inner JSON may be larger.
+	// It is passed per wrap (WrapJSONLimit); the App channel keeps 24000.
+	McpMaxTextPayload = 192 * 1024
 )
 
 // Binary frame Opcodes (first byte)
@@ -266,6 +272,15 @@ const (
 	TypeEncTerm  = "enc_term"  // terminal I/O + generic data
 	TypeEncFile  = "enc_file"  // file transfer control + remote file browsing
 	TypeEncProxy = "enc_proxy" // proxy tunnel / HTTP fetch / WS proxy
+
+	// MCP lane (PLAN_MCP.md section 3.4). These travel inside enc_term
+	// envelopes on a per-cid channel and are only ever handled by mcp.go.
+	TypeMcpExec   = "mcp_exec"   // MCP->Daemon: {rid, cmd, cwd?, env?, wait_ms?, shell?}
+	TypeMcpQuery  = "mcp_query"  // MCP->Daemon: {rid, query_id, offset?, max_bytes?, wait_ms?}
+	TypeMcpKill   = "mcp_kill"   // MCP->Daemon: {rid, query_id}
+	TypeMcpList   = "mcp_list"   // MCP->Daemon: {rid}
+	TypeMcpShells = "mcp_shells" // MCP->Daemon: {rid}
+	TypeMcpReply  = "mcp_reply"  // Daemon->MCP: {rid, ok, op, ...}
 )
 
 // DataChannel JSON message envelope
@@ -284,6 +299,7 @@ type Message struct {
 	Sessions     []string      `json:"sessions,omitempty"`
 	SessionInfos []SessionInfo `json:"session_infos,omitempty"`
 	Shells       []ShellInfo   `json:"shells,omitempty"`
+	DefaultShell string        `json:"default,omitempty"` // mcp_shells reply: name of the default shell
 	Seq          uint64        `json:"seq"`
 	TotalChunks  int           `json:"total_chunks"`
 	ChunkIndex   int           `json:"chunk_index"`
@@ -356,6 +372,48 @@ type Message struct {
 
 	// WebSocket proxy
 	IsBinary bool `json:"is_binary,omitempty"` // WS message is binary (vs text)
+
+	// MCP lane. Cid is set by the relay on every frame of an MCP connection and
+	// routes it to a per-connection context (mcp.go); it is always empty on
+	// App-channel messages. The remaining fields carry the exec protocol of
+	// PLAN_MCP.md section 3.4 inside enc_term envelopes. Zero values are
+	// omitted, which is what the protocol specifies for every one of them
+	// (exit_code 0, eof false, wait_ms 0, ...), so existing App-channel
+	// messages are unchanged on the wire.
+	Cid    string            `json:"cid,omitempty"`
+	Rid    uint64            `json:"rid,omitempty"`
+	Op     string            `json:"op,omitempty"`
+	Ok     bool              `json:"ok,omitempty"`
+	Code   string            `json:"code,omitempty"`
+	Cmd    string            `json:"cmd,omitempty"`
+	Cwd    string            `json:"cwd,omitempty"`
+	Env    map[string]string `json:"env,omitempty"`
+	WaitMs int               `json:"wait_ms,omitempty"`
+
+	QueryID    string        `json:"query_id,omitempty"`
+	Status     string        `json:"status,omitempty"`
+	ExitDesc   string        `json:"exit_desc,omitempty"`
+	Offset     int64         `json:"offset,omitempty"`
+	MaxBytes   int           `json:"max_bytes,omitempty"`
+	NextOffset int64         `json:"next_offset,omitempty"`
+	Eof        bool          `json:"eof,omitempty"`
+	Truncated  bool          `json:"truncated,omitempty"`
+	TotalBytes int64         `json:"total_bytes,omitempty"`
+	StartedAt  int64         `json:"started_at,omitempty"`
+	EndedAt    int64         `json:"ended_at,omitempty"`
+	Tasks      []McpTaskInfo `json:"tasks,omitempty"`
+}
+
+// McpTaskInfo is one entry of an mcp_list reply (PLAN_MCP.md section 3.4).
+type McpTaskInfo struct {
+	QueryID    string `json:"query_id"`
+	Status     string `json:"status"`
+	ExitCode   int    `json:"exit_code,omitempty"`
+	Cmd        string `json:"cmd"` // first 200 characters of the command
+	StartedAt  int64  `json:"started_at"`
+	EndedAt    int64  `json:"ended_at,omitempty"`
+	TotalBytes int64  `json:"total_bytes"`
+	Truncated  bool   `json:"truncated,omitempty"`
 }
 
 // SessionInfo session summary information
@@ -371,6 +429,9 @@ type SessionInfo struct {
 type ShellInfo struct {
 	Name string `json:"name"` // display name: "bash", "zsh", "cmd", "pwsh", etc.
 	Path string `json:"path"` // absolute path: "/bin/bash", resolved at runtime on Windows
+	// Default marks the interpreter an mcp_exec without a shell name uses.
+	// Only the mcp_shells reply sets it, so session_info frames are unchanged.
+	Default bool `json:"default,omitempty"`
 }
 
 // StagedFile staged file entry for transfer

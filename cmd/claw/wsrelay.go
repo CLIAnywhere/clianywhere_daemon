@@ -75,6 +75,21 @@ func NewWSTurnRelay(accessKey string, cfg *Config, logger Logger) *WSTurnRelay {
 	}
 }
 
+// relayLoginMessage is the first frame the daemon sends on a relay connection.
+// mcp_cap advertises the MCP lane (mcp.go): the relay refuses MCP logins for
+// daemons that do not report it.
+func relayLoginMessage(accessKey string, secCodeEnabled, secureCap bool) []byte {
+	loginMsg, _ := json.Marshal(map[string]any{
+		"type":             "login",
+		"accesskey":        accessKey,
+		"version":          Version,
+		"sec_code_enabled": secCodeEnabled,
+		"secure_cap":       secureCap,
+		"mcp_cap":          true,
+	})
+	return loginMsg
+}
+
 // Connect connect directly to TurnServer WebSocket, send login, block until login_ok or timeout
 func (w *WSTurnRelay) Connect(url string) error {
 	if p := currentProxy(); p != nil {
@@ -112,14 +127,7 @@ func (w *WSTurnRelay) Connect(url string) error {
 	})
 
 	// send login
-	loginMsg, _ := json.Marshal(map[string]any{
-		"type":             "login",
-		"accesskey":        w.accessKey,
-		"version":          Version,
-		"sec_code_enabled": w.SecCodeEnabled,
-		"secure_cap":       w.SecureCap,
-	})
-	if err := conn.WriteMessage(websocket.TextMessage, loginMsg); err != nil {
+	if err := conn.WriteMessage(websocket.TextMessage, relayLoginMessage(w.accessKey, w.SecCodeEnabled, w.SecureCap)); err != nil {
 		conn.Close()
 		return fmt.Errorf("send login failed: %w", err)
 	}

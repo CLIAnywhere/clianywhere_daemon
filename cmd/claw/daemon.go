@@ -69,6 +69,13 @@ type Daemon struct {
 	pakeAccessKey string
 	pakeTimer     *time.Timer
 
+	// MCP lane (mcp.go): one context per cid on the TS relay connection,
+	// independent of the App channel above. mcpexec runs the lane's commands
+	// without a PTY (mcpexec.go). Both are nil until first used.
+	mcpOnce sync.Once
+	mcp     *mcpHub
+	mcpExec *ExecManager
+
 	// set of sessions subscribed by frontend: only sessions that went through request_history receive real-time output
 	subscribed map[string]bool
 
@@ -167,6 +174,14 @@ func (d *Daemon) Init() {
 	// 4. initialize HTTP proxy tunnel manager
 	d.proxyManager = NewProxyManager(d, d.logger)
 
+	// 4.5 MCP exec manager. A failure here only disables the MCP lane; the
+	// daemon itself keeps working.
+	if em, err := NewExecManager(d.logger, d.cfg.DefaultShell); err != nil {
+		d.logger.Errorf("[mcp] exec manager unavailable: %v", err)
+	} else {
+		d.mcpExec = em
+	}
+
 	// 5. start HTTP IPC server (for daemon send)
 	d.startIPCServer()
 
@@ -192,6 +207,27 @@ func (d *Daemon) StartRemote(accessKey string) {
 	// start TurnServer WebSocket connection (auto-selects best in background + auto-reconnect)
 	d.startTSRelay()
 
+}
+
+// handleRelaySignal dispatches the relay's own messages (p2p_* signaling and
+// peer online/offline notices).
+func (d *Daemon) handleRelaySignal(raw map[string]any) {
+	// MCP lane notices are taken here, ahead of handleP2PSignal: that function
+	// returns early in ForceTS mode and its peer_offline branch resets the App
+	// channel, which a dropped MCP connection must never do.
+	if role, _ := raw["role"].(string); role == "mcp" {
+		d.mcpLane().handleSignal(raw)
+		return
+	}
+	d.handleP2PSignal(raw)
+}
+
+// mcpExecStop ends every task started over the MCP lane, so that no command
+// outlives the daemon. Safe to call more than once.
+func (d *Daemon) mcpExecStop() {
+	if d.mcpExec != nil {
+		d.mcpExec.Close()
+	}
 }
 
 // handleP2PSignal handle P2P signaling messages from TS WebSocket
@@ -544,7 +580,7 @@ func (d *Daemon) tsRelayLoop(ctx context.Context) {
 				d.handleBinary(data)
 			}
 			r.OnP2PSignal = func(raw map[string]any) {
-				d.handleP2PSignal(raw)
+				d.handleRelaySignal(raw)
 			}
 
 			if err := r.Connect(tsAddr); err != nil {
@@ -596,6 +632,11 @@ func (d *Daemon) tsRelayLoop(ctx context.Context) {
 			// canceled by restart; daemon stays alive, do not notify stopped
 			return
 		}
+
+		// TS disconnected. The MCP lanes rode this connection: their keys are
+		// of no use on the next one, so returning clients handshake again.
+		// Running tasks are kept; they are still reachable by query_id.
+		d.mcpLane().resetAll()
 
 		// TS disconnected, cancel all in-progress file transfers
 		if d.fileTransfer != nil {
@@ -694,6 +735,7 @@ func (d *Daemon) GetState() string {
 // exitWithReason writes exit info to ~/.clianywhere/exit.log then calls os.Exit(0).
 // Use instead of bare os.Exit(0) so crashes leave a trace.
 func (d *Daemon) exitWithReason(reason, detail string) {
+	d.mcpExecStop()
 	home, err := os.UserHomeDir()
 	if err == nil {
 		line := fmt.Sprintf("[%s] reason=%s detail=%s\n", time.Now().Format(time.DateTime), reason, detail)
@@ -708,6 +750,8 @@ func (d *Daemon) exitWithReason(reason, detail string) {
 
 func (d *Daemon) Stop() {
 	d.stopOnce.Do(func() {
+		d.mcpExecStop()
+
 		// Flush relay-batched output while the channel is still up, then stop
 		// the flusher goroutine.
 		if d.outBatcher != nil {
@@ -752,6 +796,8 @@ func (d *Daemon) CloseRTC() {
 
 // Destroy destroy all resources (called on exit)
 func (d *Daemon) Destroy() {
+	d.mcpExecStop()
+
 	// close file transfer
 	if d.fileTransfer != nil {
 		d.fileTransfer.CancelAll()
@@ -791,6 +837,14 @@ func (d *Daemon) Destroy() {
 
 // handleMessage handle messages from app (shared by WebRTC and WS)
 func (d *Daemon) handleMessage(msg *Message, source string) {
+	// MCP lane: a frame carrying a cid belongs to one MCP connection and is
+	// handled by its own context. Checked before the App-channel decrypt, which
+	// would reject it: the two lanes never share keys.
+	if source == "TS" && msg.Cid != "" {
+		d.mcpLane().handle(msg)
+		return
+	}
+
 	// E2E: decrypt encrypted envelopes before dispatch. When the secure channel
 	// is inactive any enc_* frame is dropped (protocol violation).
 	inner, ok := d.unwrapIncomingJSON(msg)

