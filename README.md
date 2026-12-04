@@ -8,6 +8,9 @@ CLIAnywhere is **not an SSH client** and is not affiliated with "CLI-Anything",
 "ai-cli-anywhere", or other similarly named projects.
 
 **Links:** [Website](https://www.clianywhere.com) ·
+[MCP Server (`clianywhere-mcp`)](https://www.clianywhere.com/guides/mcp-server/) ·
+[How It Works](https://www.clianywhere.com/how-it-works/) ·
+[Security](https://www.clianywhere.com/security/end-to-end-encryption/) ·
 [About](https://www.clianywhere.com/about) ·
 [FAQ](https://www.clianywhere.com/faq) ·
 [Web app](https://webapp.clianywhere.com) ·
@@ -44,7 +47,7 @@ All traffic between the app and the daemon is end-to-end encrypted. The relay
 (TURN/WSS) and P2P channel (WebRTC DTLS) only carry ciphertext.
 
 - **Key agreement** — SPAKE2 (password-authenticated key exchange) over NIST
-  P-256, using the device's 6-character security code as the PAKE password.
+  P-256, using the device's 6-digit security code as the PAKE password.
   The code is **never transmitted**. Keys are derived per session via
   HKDF-SHA256 and bound to the connection transcript.
 - **Data encryption** — AES-256-GCM, with a unique nonce and strictly
@@ -53,6 +56,25 @@ All traffic between the app and the daemon is end-to-end encrypted. The relay
   fallback); session/history/file/proxy content is only served after the
   handshake succeeds; keys are per-channel and refreshed on every connection
   and channel switch; online guessing of the code is capped at 10 attempts.
+
+## MCP server for AI assistants (daemon v1.1.0+)
+
+Starting with `v1.1.0`, the daemon also pairs with
+**[clianywhere-mcp](https://github.com/CLIAnywhere/mcp)**
+([npm](https://www.npmjs.com/package/clianywhere-mcp), source-available
+under BSL 1.1) — an official **stdio** MCP server that lets AI assistants
+and personal bots run shell commands on your bound Windows, macOS, and Linux
+computers over the same **SPAKE2 + AES-256-GCM** end-to-end encrypted
+channel:
+
+- **Supported clients & personal bots:** Claude Desktop / Cowork / Code, xAI
+  Grok Bot (cloud VM), Meta Muse & Muse Code (cloud VM / CLI), OpenAI Codex
+  CLI & Agents SDK, OpenClaw, Cursor, Windsurf, Cline, and Gemini CLI.
+- **Execution model:** Commands run directly without a PTY (`list_devices`,
+  `list_shells`, `exec`, `exec_async`, `query`, `kill`, `list_tasks`),
+  returning merged output in chunks by byte offset.
+- **Quick setup:** Copy the 6-step AI setup prompt or manual configuration
+  from the [CLIAnywhere MCP Server Guide](https://www.clianywhere.com/guides/mcp-server/).
 
 ## How it behaves
 
@@ -63,7 +85,7 @@ All traffic between the app and the daemon is end-to-end encrypted. The relay
 ## Install without building
 
 Download prebuilt Windows, macOS, and Linux binaries from GitHub
-[Releases](https://github.com/CLIAnywhere/clianywhere_daemon/releases) when available.
+[Releases](https://github.com/CLIAnywhere/clianywhere_daemon/releases).
 Client apps are available from the [download page](https://www.clianywhere.com/download-app).
 
 ## Build from source
